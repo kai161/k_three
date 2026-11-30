@@ -73,7 +73,7 @@ make smoke
 UPSTASH_REDIS_REST_URL='<测试地址>' \
 UPSTASH_REDIS_REST_TOKEN='<测试令牌>' \
 UPSTASH_TEST_PREFIX='unwind-test:<随机值>:' \
-go test ./internal/upstash -run Integration -v
+go test ./internal/upstash -run Integration -count=1 -v
 ```
 
 测试会在所给前缀后追加每次运行独立的随机命名空间，只清理本次实际使用的 key，并在结束时通过 Lua `DEL` 删除；不要指向正式数据或正式计数 key。任一变量缺失或使用 `go test -short` 时测试会明确 `SKIP`。无凭据下的 `SKIP` 只表示未执行，不代表真实 Upstash Lua 契约已经验证通过。

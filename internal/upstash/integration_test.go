@@ -2,13 +2,16 @@ package upstash
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -178,6 +181,22 @@ func requireIntegrationRateLimited(t *testing.T, err error) {
 	}
 }
 
+func requireIntegrationLimiterKeys(t *testing.T, harness *integrationHarness, got []string, device, ip, secret string) {
+	t.Helper()
+	digest := hmac.New(sha256.New, []byte(secret))
+	_, _ = digest.Write([]byte(ip))
+	want := []string{
+		harness.prefix + "unwind:reply:device:" + device,
+		harness.prefix + "unwind:reply:ip:" + hex.EncodeToString(digest.Sum(nil)),
+	}
+	if len(got) != 2 {
+		t.Fatalf("limiter keys length = %d, want 2: %v", len(got), got)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("limiter keys = %v, want independently derived %v", got, want)
+	}
+}
+
 func TestIntegrationSharedDailyBudgetAcrossClients(t *testing.T) {
 	harness := newIntegrationHarness(t)
 	ctx := integrationContext(t)
@@ -225,11 +244,12 @@ func TestIntegrationSharedReplyLimiterDeviceRollback(t *testing.T) {
 	harness := newIntegrationHarness(t)
 	ctx := integrationContext(t)
 	redis := harness.namespaced(harness.newClient(harness.token))
-	limiter := httpapi.NewSharedReplyLimiter(redis, 2, 10, "integration-rate-limit-secret")
 	const (
 		device = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		ip     = "203.0.113.8"
+		secret = "integration-rate-limit-secret"
 	)
+	limiter := httpapi.NewSharedReplyLimiter(redis, 2, 10, secret)
 
 	for attempt := 1; attempt <= 2; attempt++ {
 		if err := limiter.Allow(ctx, device, ip); err != nil {
@@ -240,11 +260,12 @@ func TestIntegrationSharedReplyLimiterDeviceRollback(t *testing.T) {
 		requireIntegrationRateLimited(t, limiter.Allow(ctx, device, ip))
 	}
 	keys := redis.lastKeys(t)
+	requireIntegrationLimiterKeys(t, harness, keys, device, ip, secret)
 	if got := harness.integer(t, integrationGetScript, keys[0]); got != 2 {
 		t.Fatalf("device count after rejected increments = %d, want 2", got)
 	}
-	if got := harness.integer(t, integrationGetScript, keys[1]); got > 10 {
-		t.Fatalf("IP count = %d, want <= 10", got)
+	if got := harness.integer(t, integrationGetScript, keys[1]); got != 2 {
+		t.Fatalf("IP count after device rejection = %d, want 2", got)
 	}
 }
 
@@ -252,11 +273,12 @@ func TestIntegrationSharedReplyLimiterIPRollback(t *testing.T) {
 	harness := newIntegrationHarness(t)
 	ctx := integrationContext(t)
 	redis := harness.namespaced(harness.newClient(harness.token))
-	limiter := httpapi.NewSharedReplyLimiter(redis, 10, 2, "integration-rate-limit-secret")
 	const (
 		device = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 		ip     = "203.0.113.9"
+		secret = "integration-rate-limit-secret"
 	)
+	limiter := httpapi.NewSharedReplyLimiter(redis, 10, 2, secret)
 
 	for attempt := 1; attempt <= 2; attempt++ {
 		if err := limiter.Allow(ctx, device, ip); err != nil {
@@ -267,6 +289,7 @@ func TestIntegrationSharedReplyLimiterIPRollback(t *testing.T) {
 		requireIntegrationRateLimited(t, limiter.Allow(ctx, device, ip))
 	}
 	keys := redis.lastKeys(t)
+	requireIntegrationLimiterKeys(t, harness, keys, device, ip, secret)
 	if got := harness.integer(t, integrationGetScript, keys[0]); got != 2 {
 		t.Fatalf("device count after IP rollback = %d, want 2", got)
 	}
