@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"unwind/internal/plan"
 	"unwind/internal/reply"
 	"unwind/internal/store"
+	"unwind/internal/upstash"
 	"unwind/web"
 )
 
@@ -30,6 +32,14 @@ func main() {
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	shared, err := readSharedConfig()
+	if err != nil {
+		return err
+	}
+	if err := pingSharedConfig(ctx, shared); err != nil {
+		return err
+	}
 
 	databaseURL := env("DATABASE_URL", "postgresql:///unwind?host=/tmp")
 	pool, err := pgxpool.New(ctx, databaseURL)
@@ -69,9 +79,21 @@ func run() error {
 			env("AI_MODEL", "gpt-4o-mini"),
 			nil,
 		)
-		generator = reply.NewDailyBudget(generator, aiDailyLimit)
+		var location *time.Location
+		if shared.redis != nil {
+			location, err = time.LoadLocation("Asia/Shanghai")
+			if err != nil {
+				return fmt.Errorf("load shared budget location: %w", err)
+			}
+		}
+		generator = newDailyBudget(generator, aiDailyLimit, shared, location)
 	}
 	generator = reply.NewSafe(generator)
+
+	var sharedLimiter httpapi.SharedReplyLimiter
+	if shared.redis != nil {
+		sharedLimiter = httpapi.NewSharedReplyLimiter(shared.redis, dailyReplyLimit, shared.dailyIPReplyLimit, shared.rateLimitSecret)
+	}
 
 	address := ":" + env("PORT", "8080")
 	server := &http.Server{
@@ -79,6 +101,7 @@ func run() error {
 		Handler: httpapi.NewRouterWithConfig(database, generator, web.Files, os.Getenv("COOKIE_SECURE") == "true", httpapi.Config{
 			PublicBeta:      publicBeta,
 			DailyReplyLimit: dailyReplyLimit,
+			SharedLimiter:   sharedLimiter,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       20 * time.Second,
@@ -111,4 +134,61 @@ func envInt(key string, fallback int) (int, error) {
 		return fallback, nil
 	}
 	return strconv.Atoi(value)
+}
+
+type sharedConfig struct {
+	redis             *upstash.Client
+	rateLimitSecret   string
+	dailyIPReplyLimit int
+}
+
+func readSharedConfig() (sharedConfig, error) {
+	config := sharedConfig{}
+	ipLimit, err := envInt("PUBLIC_DAILY_IP_REPLY_LIMIT", 20)
+	if err != nil {
+		return config, fmt.Errorf("PUBLIC_DAILY_IP_REPLY_LIMIT must be an integer: %w", err)
+	}
+	config.dailyIPReplyLimit = ipLimit
+
+	url := os.Getenv("UPSTASH_REDIS_REST_URL")
+	token := os.Getenv("UPSTASH_REDIS_REST_TOKEN")
+	secret := os.Getenv("RATE_LIMIT_SECRET")
+	required := os.Getenv("REQUIRE_SHARED_LIMITS") == "true"
+	if !required && url == "" && token == "" && secret == "" {
+		return config, nil
+	}
+
+	var missing []string
+	if url == "" {
+		missing = append(missing, "UPSTASH_REDIS_REST_URL")
+	}
+	if token == "" {
+		missing = append(missing, "UPSTASH_REDIS_REST_TOKEN")
+	}
+	if secret == "" {
+		missing = append(missing, "RATE_LIMIT_SECRET")
+	}
+	if len(missing) > 0 {
+		return sharedConfig{}, fmt.Errorf("shared limits configuration missing: %s", strings.Join(missing, ", "))
+	}
+	config.redis = upstash.New(url, token, nil)
+	config.rateLimitSecret = secret
+	return config, nil
+}
+
+func pingSharedConfig(ctx context.Context, config sharedConfig) error {
+	if config.redis == nil {
+		return nil
+	}
+	if err := config.redis.Ping(ctx); err != nil {
+		return errors.New("upstash ping failed")
+	}
+	return nil
+}
+
+func newDailyBudget(primary plan.Generator, limit int, config sharedConfig, location *time.Location) plan.Generator {
+	if config.redis != nil {
+		return reply.NewSharedDailyBudget(primary, config.redis, limit, location, time.Now)
+	}
+	return reply.NewDailyBudget(primary, limit)
 }
