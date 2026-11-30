@@ -65,6 +65,19 @@ make smoke
 
 `npm run test:e2e` 和 `make smoke` 需要服务以 `PUBLIC_BETA=true PUBLIC_DAILY_REPLY_LIMIT=20` 启动。覆盖率命令使用 `TEST_DATABASE_URL`，默认连接本机 `unwind_test`。
 
+### 真实 Upstash 契约测试
+
+仅在独立的测试 Upstash Redis 上运行，并同时提供以下三个环境变量：
+
+```bash
+UPSTASH_REDIS_REST_URL='<测试地址>' \
+UPSTASH_REDIS_REST_TOKEN='<测试令牌>' \
+UPSTASH_TEST_PREFIX='unwind-test:<随机值>:' \
+go test ./internal/upstash -run Integration -v
+```
+
+测试会在所给前缀后追加每次运行独立的随机命名空间，只清理本次实际使用的 key，并在结束时通过 Lua `DEL` 删除；不要指向正式数据或正式计数 key。任一变量缺失或使用 `go test -short` 时测试会明确 `SKIP`。无凭据下的 `SKIP` 只表示未执行，不代表真实 Upstash Lua 契约已经验证通过。
+
 ## 隐私与安全
 
 原始倾诉只用于当次模型请求，不写入数据库。数据库保存匿名设备摘要、情绪标签、仪式、完成时间，以及用户主动提交的第 2/7 天反馈。检测到自伤等高风险内容时不调用模型，而返回现实求助建议。本产品不提供心理诊断或治疗。
