@@ -158,7 +158,7 @@ func TestSharedDailyBudgetUsesShanghaiDayAcrossInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Date(2026, 11, 30, 16, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 11, 30, 15, 59, 59, 0, time.UTC)
 	redis := &fakeEvaler{result: 1}
 	primary := generatorFunc(func(context.Context, int, string) (plan.Reply, error) {
 		return plan.Reply{Source: "ai"}, nil
@@ -172,14 +172,22 @@ func TestSharedDailyBudgetUsesShanghaiDayAcrossInstances(t *testing.T) {
 	if _, err := second.Generate(context.Background(), 1, "第二个实例"); err != nil {
 		t.Fatal(err)
 	}
-	calls := redis.Calls()
-	if len(calls) != 2 {
-		t.Fatalf("Eval calls = %d, want 2", len(calls))
+	now = now.Add(time.Second)
+	if _, err := first.Generate(context.Background(), 1, "上海日界后"); err != nil {
+		t.Fatal(err)
 	}
-	want := []string{"unwind:ai:2026-12-01"}
+	calls := redis.Calls()
+	if len(calls) != 3 {
+		t.Fatalf("Eval calls = %d, want 3", len(calls))
+	}
+	want := [][]string{
+		{"unwind:ai:2026-11-30"},
+		{"unwind:ai:2026-11-30"},
+		{"unwind:ai:2026-12-01"},
+	}
 	for i, call := range calls {
-		if !reflect.DeepEqual(call.keys, want) {
-			t.Errorf("instance %d keys = %v, want %v", i+1, call.keys, want)
+		if !reflect.DeepEqual(call.keys, want[i]) {
+			t.Errorf("call %d keys = %v, want %v", i+1, call.keys, want[i])
 		}
 	}
 }
