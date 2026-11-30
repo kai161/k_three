@@ -18,6 +18,7 @@ import (
 	"unwind/internal/plan"
 	"unwind/internal/reply"
 	"unwind/internal/store"
+	"unwind/web"
 )
 
 func main() {
@@ -75,7 +76,7 @@ func run() error {
 	address := ":" + env("PORT", "8080")
 	server := &http.Server{
 		Addr: address,
-		Handler: httpapi.NewRouterWithConfig(database, generator, os.DirFS(env("WEB_DIR", "web")), os.Getenv("COOKIE_SECURE") == "true", httpapi.Config{
+		Handler: httpapi.NewRouterWithConfig(database, generator, web.Files, os.Getenv("COOKIE_SECURE") == "true", httpapi.Config{
 			PublicBeta:      publicBeta,
 			DailyReplyLimit: dailyReplyLimit,
 		}),

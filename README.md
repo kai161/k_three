@@ -28,12 +28,11 @@ PUBLIC_BETA=true PUBLIC_DAILY_REPLY_LIMIT=20 make run
 | `AI_BASE_URL` | `https://api.openai.com/v1` | OpenAI 兼容服务根地址 |
 | `AI_API_KEY` | 空 | 模型密钥；未配置时使用人工文案 |
 | `AI_MODEL` | `gpt-4o-mini` | 模型名称 |
-| `WEB_DIR` | `web` | 静态资源目录，部署时不可遗漏 |
 | `ACTIVATION_CODES` | `UNWIND-DEMO` | 仅旧付费模式使用，公测无需配置 |
 
 ## 线上发布检查
 
-1. 执行 `go build -o unwind ./cmd/server`，部署二进制和 `web/` 目录，服务启动时自动执行幂等迁移。
+1. 执行 `go build -o unwind ./cmd/server`，仅需部署二进制；静态资源已嵌入其中，服务启动时自动执行幂等迁移。
 2. 配置生产 `DATABASE_URL`、`PUBLIC_BETA=true`、`COOKIE_SECURE=true`、模型密钥及每日额度。
 3. 使用 HTTPS 和同源反向代理，将 `/healthz` 作为健康检查；不要把密钥或数据库连接暴露给前端。
 4. 初始建议 `PUBLIC_DAILY_REPLY_LIMIT=3`、`AI_DAILY_LIMIT=100`，根据真实调用成本调整。
