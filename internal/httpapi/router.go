@@ -13,18 +13,20 @@ import (
 
 // Router connects anonymous sessions, the plan service and static assets.
 type Router struct {
-	service      *plan.Service
-	session      *SessionManager
-	limiter      *replyLimiter
-	dailyLimiter *replyLimiter
-	api          *http.ServeMux
-	web          http.Handler
+	service       *plan.Service
+	session       *SessionManager
+	limiter       *replyLimiter
+	dailyLimiter  *replyLimiter
+	sharedLimiter SharedReplyLimiter
+	api           *http.ServeMux
+	web           http.Handler
 }
 
-// Config controls public-beta behavior while preserving the original defaults.
+// Config controls public-beta behavior and reply limiting.
 type Config struct {
 	PublicBeta      bool
 	DailyReplyLimit int
+	SharedLimiter   SharedReplyLimiter
 }
 
 func NewRouter(store plan.Store, generator plan.Generator, web fs.FS, secure bool) http.Handler {
@@ -33,11 +35,12 @@ func NewRouter(store plan.Store, generator plan.Generator, web fs.FS, secure boo
 
 func NewRouterWithConfig(store plan.Store, generator plan.Generator, web fs.FS, secure bool, config Config) http.Handler {
 	router := &Router{
-		service: plan.NewServiceWithOptions(store, generator, plan.Options{PublicBeta: config.PublicBeta}),
-		session: NewSessionManager(store, secure),
-		limiter: newReplyLimiter(10, time.Minute),
-		api:     http.NewServeMux(),
-		web:     http.FileServer(http.FS(web)),
+		service:       plan.NewServiceWithOptions(store, generator, plan.Options{PublicBeta: config.PublicBeta}),
+		session:       NewSessionManager(store, secure),
+		limiter:       newReplyLimiter(10, time.Minute),
+		sharedLimiter: config.SharedLimiter,
+		api:           http.NewServeMux(),
+		web:           http.FileServer(http.FS(web)),
 	}
 	if config.PublicBeta {
 		if config.DailyReplyLimit <= 0 {
@@ -101,12 +104,17 @@ func errorStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, errRateLimited):
 		return http.StatusTooManyRequests
+	case errors.Is(err, errLimiterUnavailable):
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}
 }
 
-var errRateLimited = errors.New("too many replies")
+var (
+	errRateLimited        = errors.New("too many replies")
+	errLimiterUnavailable = errors.New("reply limiter unavailable")
+)
 
 type replyWindow struct {
 	started time.Time

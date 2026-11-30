@@ -34,7 +34,12 @@ func (r *Router) handlePlan(w http.ResponseWriter, request *http.Request) {
 }
 
 func (r *Router) handleReply(w http.ResponseWriter, request *http.Request) {
-	if r.dailyLimiter != nil && !r.dailyLimiter.Allow(deviceID(request)) {
+	if r.sharedLimiter != nil {
+		if err := r.sharedLimiter.Allow(request.Context(), deviceID(request), clientIP(request)); err != nil {
+			writeError(w, err)
+			return
+		}
+	} else if r.dailyLimiter != nil && !r.dailyLimiter.Allow(deviceID(request)) {
 		writeError(w, errRateLimited)
 		return
 	}
@@ -139,7 +144,8 @@ func writeError(w http.ResponseWriter, err error) {
 		http.StatusBadRequest:          "请检查输入内容后再试。",
 		http.StatusPaymentRequired:     "两天体验已完成，激活后即可继续。",
 		http.StatusConflict:            "请按顺序完成今天的仪式。",
-		http.StatusTooManyRequests:     "今天可以稍慢一点，请一分钟后再试。",
+		http.StatusTooManyRequests:     "回应次数已达到上限，请稍后再试。",
+		http.StatusServiceUnavailable:  "服务暂时不可用，请稍后重试。",
 		http.StatusInternalServerError: "暂时没有回应成功，请稍后重试。",
 	}[status]
 	if errors.Is(err, store.ErrInvalidActivation) {

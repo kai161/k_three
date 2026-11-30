@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -79,6 +80,33 @@ type apiGenerator struct {
 func (g *apiGenerator) Generate(_ context.Context, _ int, text string) (plan.Reply, error) {
 	g.texts = append(g.texts, text)
 	return plan.Reply{Message: "今天辛苦了。", Action: "慢慢喝杯水。", Source: "ai"}, nil
+}
+
+type fakeSharedReplyLimiter struct {
+	err     error
+	limit   int
+	counts  map[string]int
+	devices []string
+	ips     []string
+}
+
+func (l *fakeSharedReplyLimiter) Allow(_ context.Context, deviceID, ip string) error {
+	l.devices = append(l.devices, deviceID)
+	l.ips = append(l.ips, ip)
+	if l.err != nil {
+		return l.err
+	}
+	if l.limit > 0 {
+		if l.counts == nil {
+			l.counts = make(map[string]int)
+		}
+		key := deviceID + "\x00" + ip
+		l.counts[key]++
+		if l.counts[key] > l.limit {
+			return errRateLimited
+		}
+	}
+	return nil
 }
 
 type apiClient struct {
@@ -211,7 +239,85 @@ func TestPublicBetaDailyReplyLimit(t *testing.T) {
 	client := &apiClient{t: t, handler: NewRouterWithConfig(newMemoryStore(), &apiGenerator{}, fstest.MapFS{}, false, Config{PublicBeta: true, DailyReplyLimit: 2})}
 	client.request(http.MethodPost, "/api/replies", `{"text":"第一次"}`, http.StatusOK)
 	client.request(http.MethodPost, "/api/replies", `{"text":"第二次"}`, http.StatusOK)
-	client.request(http.MethodPost, "/api/replies", `{"text":"第三次"}`, http.StatusTooManyRequests)
+	result := client.request(http.MethodPost, "/api/replies", `{"text":"第三次"}`, http.StatusTooManyRequests)
+	if result["error"] != "回应次数已达到上限，请稍后再试。" {
+		t.Fatalf("rate limit error = %q", result["error"])
+	}
+}
+
+func TestSharedReplyLimiterFailureStopsGeneration(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantBody   string
+	}{
+		{name: "rate limited", err: errRateLimited, wantStatus: http.StatusTooManyRequests, wantBody: "回应次数已达到上限，请稍后再试。"},
+		{name: "limiter unavailable", err: errLimiterUnavailable, wantStatus: http.StatusServiceUnavailable, wantBody: "服务暂时不可用，请稍后重试。"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			generator := &apiGenerator{}
+			limiter := &fakeSharedReplyLimiter{err: test.err}
+			client := &apiClient{t: t, handler: NewRouterWithConfig(newMemoryStore(), generator, fstest.MapFS{}, false, Config{
+				PublicBeta:      true,
+				DailyReplyLimit: 1,
+				SharedLimiter:   limiter,
+			})}
+			result := client.request(http.MethodPost, "/api/replies", `{"text":"今天很累"}`, test.wantStatus)
+			if result["error"] != test.wantBody {
+				t.Fatalf("error body = %q, want %q", result["error"], test.wantBody)
+			}
+			if len(generator.texts) != 0 {
+				t.Fatalf("generator calls = %d, want 0", len(generator.texts))
+			}
+			if len(limiter.devices) != 1 || len(limiter.devices[0]) != 64 {
+				t.Fatalf("shared limiter device IDs = %v, want anonymous digest", limiter.devices)
+			}
+			if len(limiter.ips) != 1 || limiter.ips[0] != "192.0.2.1" {
+				t.Fatalf("shared limiter IPs = %v, want RemoteAddr IP", limiter.ips)
+			}
+		})
+	}
+}
+
+func TestRoutersShareInjectedReplyLimiter(t *testing.T) {
+	limiter := &fakeSharedReplyLimiter{limit: 3}
+	newClient := func() *apiClient {
+		return &apiClient{t: t, handler: NewRouterWithConfig(newMemoryStore(), &apiGenerator{}, fstest.MapFS{}, false, Config{
+			PublicBeta:      true,
+			DailyReplyLimit: 1,
+			SharedLimiter:   limiter,
+		})}
+	}
+	first := newClient()
+	second := newClient()
+	first.request(http.MethodPost, "/api/replies", `{"text":"第一个实例"}`, http.StatusOK)
+	second.cookie = first.cookie
+	second.request(http.MethodPost, "/api/replies", `{"text":"第二个实例"}`, http.StatusOK)
+	first.request(http.MethodPost, "/api/replies", `{"text":"跨实例第三次"}`, http.StatusOK)
+	second.request(http.MethodPost, "/api/replies", `{"text":"跨实例第四次"}`, http.StatusTooManyRequests)
+
+	if len(limiter.devices) != 4 {
+		t.Fatalf("shared limiter calls = %d, want 4", len(limiter.devices))
+	}
+	for i := range limiter.devices {
+		if limiter.devices[i] != limiter.devices[0] {
+			t.Fatalf("device ID changed across routers: %v", limiter.devices)
+		}
+		if limiter.ips[i] != "192.0.2.1" {
+			t.Fatalf("shared limiter IPs = %v", limiter.ips)
+		}
+	}
+}
+
+func TestErrorStatusPreservesExistingMappings(t *testing.T) {
+	if got := errorStatus(errors.New("unknown")); got != http.StatusInternalServerError {
+		t.Fatalf("unknown error status = %d, want 500", got)
+	}
+	if got := errorStatus(plan.ErrInvalidInput); got != http.StatusBadRequest {
+		t.Fatalf("invalid input status = %d, want 400", got)
+	}
 }
 
 func TestFeedbackValidation(t *testing.T) {
