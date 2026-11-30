@@ -43,6 +43,63 @@ func TestReadSharedConfigDisabledWithoutRedis(t *testing.T) {
 	}
 }
 
+func TestReadSharedConfigParsesBoolean(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		required bool
+	}{
+		{name: "uppercase true", value: "TRUE", required: true},
+		{name: "capitalized true", value: "True", required: true},
+		{name: "numeric true", value: "1", required: true},
+		{name: "short true", value: "t", required: true},
+		{name: "uppercase false", value: "FALSE"},
+		{name: "capitalized false", value: "False"},
+		{name: "numeric false", value: "0"},
+		{name: "short false", value: "f"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clearSharedConfigEnv(t)
+			t.Setenv("REQUIRE_SHARED_LIMITS", test.value)
+
+			config, err := readSharedConfig()
+			if test.required {
+				if err == nil || !strings.Contains(err.Error(), "UPSTASH_REDIS_REST_URL") {
+					t.Fatalf("error = %v, want required shared configuration", err)
+				}
+				return
+			}
+			if err != nil || config.redis != nil {
+				t.Fatalf("config = %+v, err = %v, want local mode", config, err)
+			}
+		})
+	}
+}
+
+func TestReadSharedConfigWhitespaceBooleanDefaultsFalse(t *testing.T) {
+	clearSharedConfigEnv(t)
+	t.Setenv("REQUIRE_SHARED_LIMITS", " \t ")
+
+	config, err := readSharedConfig()
+	if err != nil || config.redis != nil {
+		t.Fatalf("config = %+v, err = %v, want local mode", config, err)
+	}
+}
+
+func TestReadSharedConfigRejectsInvalidBooleanWithoutCredentials(t *testing.T) {
+	clearSharedConfigEnv(t)
+	t.Setenv("REQUIRE_SHARED_LIMITS", "yes")
+
+	config, err := readSharedConfig()
+	if err == nil || !strings.Contains(err.Error(), "REQUIRE_SHARED_LIMITS") {
+		t.Fatalf("error = %v, want invalid boolean error", err)
+	}
+	if config.redis != nil {
+		t.Fatal("invalid boolean must not enable local or shared mode")
+	}
+}
+
 func TestReadSharedConfigRejectsIncompleteConfiguration(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -105,6 +162,62 @@ func TestReadSharedConfigRejectsInvalidIPLimit(t *testing.T) {
 	_, err := readSharedConfig()
 	if err == nil || !strings.Contains(err.Error(), "PUBLIC_DAILY_IP_REPLY_LIMIT") {
 		t.Fatalf("error = %v, want IP limit variable", err)
+	}
+}
+
+func TestReadSharedConfigRejectsNonPositiveLimits(t *testing.T) {
+	tests := []struct {
+		name        string
+		deviceLimit string
+		ipLimit     string
+		want        string
+	}{
+		{name: "zero device", deviceLimit: "0", ipLimit: "20", want: "PUBLIC_DAILY_REPLY_LIMIT"},
+		{name: "negative device", deviceLimit: "-1", ipLimit: "20", want: "PUBLIC_DAILY_REPLY_LIMIT"},
+		{name: "zero IP", deviceLimit: "3", ipLimit: "0", want: "PUBLIC_DAILY_IP_REPLY_LIMIT"},
+		{name: "negative IP", deviceLimit: "3", ipLimit: "-1", want: "PUBLIC_DAILY_IP_REPLY_LIMIT"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clearSharedConfigEnv(t)
+			t.Setenv("UPSTASH_REDIS_REST_URL", "https://redis.example.com")
+			t.Setenv("UPSTASH_REDIS_REST_TOKEN", "redis-token")
+			t.Setenv("RATE_LIMIT_SECRET", "hmac-secret")
+			t.Setenv("PUBLIC_DAILY_REPLY_LIMIT", test.deviceLimit)
+			t.Setenv("PUBLIC_DAILY_IP_REPLY_LIMIT", test.ipLimit)
+
+			_, err := readSharedConfig()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want %s validation", err, test.want)
+			}
+		})
+	}
+}
+
+func TestReadSharedConfigLocalReplyLimitCompatibility(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  int
+	}{
+		{name: "default", want: 3},
+		{name: "zero retains router fallback", value: "0", want: 0},
+		{name: "negative retains router fallback", value: "-1", want: -1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clearSharedConfigEnv(t)
+			t.Setenv("REQUIRE_SHARED_LIMITS", "false")
+			t.Setenv("PUBLIC_DAILY_REPLY_LIMIT", test.value)
+
+			config, err := readSharedConfig()
+			if err != nil || config.redis != nil {
+				t.Fatalf("config = %+v, err = %v, want local mode", config, err)
+			}
+			if config.dailyReplyLimit != test.want {
+				t.Fatalf("device limit = %d, want %d", config.dailyReplyLimit, test.want)
+			}
+		})
 	}
 }
 
@@ -186,6 +299,7 @@ func clearSharedConfigEnv(t *testing.T) {
 		"UPSTASH_REDIS_REST_URL",
 		"UPSTASH_REDIS_REST_TOKEN",
 		"RATE_LIMIT_SECRET",
+		"PUBLIC_DAILY_REPLY_LIMIT",
 		"PUBLIC_DAILY_IP_REPLY_LIMIT",
 	} {
 		t.Setenv(key, "")

@@ -37,6 +37,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	dailyReplyLimit := shared.dailyReplyLimit
 	if err := pingSharedConfig(ctx, shared); err != nil {
 		return err
 	}
@@ -63,10 +64,6 @@ func run() error {
 	}
 
 	publicBeta := env("PUBLIC_BETA", "true") == "true"
-	dailyReplyLimit, err := envInt("PUBLIC_DAILY_REPLY_LIMIT", 3)
-	if err != nil {
-		return err
-	}
 	aiDailyLimit, err := envInt("AI_DAILY_LIMIT", 100)
 	if err != nil {
 		return err
@@ -139,11 +136,17 @@ func envInt(key string, fallback int) (int, error) {
 type sharedConfig struct {
 	redis             *upstash.Client
 	rateLimitSecret   string
+	dailyReplyLimit   int
 	dailyIPReplyLimit int
 }
 
 func readSharedConfig() (sharedConfig, error) {
 	config := sharedConfig{}
+	deviceLimit, err := envInt("PUBLIC_DAILY_REPLY_LIMIT", 3)
+	if err != nil {
+		return config, fmt.Errorf("PUBLIC_DAILY_REPLY_LIMIT must be an integer: %w", err)
+	}
+	config.dailyReplyLimit = deviceLimit
 	ipLimit, err := envInt("PUBLIC_DAILY_IP_REPLY_LIMIT", 20)
 	if err != nil {
 		return config, fmt.Errorf("PUBLIC_DAILY_IP_REPLY_LIMIT must be an integer: %w", err)
@@ -153,7 +156,14 @@ func readSharedConfig() (sharedConfig, error) {
 	url := os.Getenv("UPSTASH_REDIS_REST_URL")
 	token := os.Getenv("UPSTASH_REDIS_REST_TOKEN")
 	secret := os.Getenv("RATE_LIMIT_SECRET")
-	required := os.Getenv("REQUIRE_SHARED_LIMITS") == "true"
+	requiredValue := strings.TrimSpace(os.Getenv("REQUIRE_SHARED_LIMITS"))
+	required := false
+	if requiredValue != "" {
+		required, err = strconv.ParseBool(requiredValue)
+		if err != nil {
+			return config, fmt.Errorf("REQUIRE_SHARED_LIMITS must be a boolean: %w", err)
+		}
+	}
 	if !required && url == "" && token == "" && secret == "" {
 		return config, nil
 	}
@@ -170,6 +180,12 @@ func readSharedConfig() (sharedConfig, error) {
 	}
 	if len(missing) > 0 {
 		return sharedConfig{}, fmt.Errorf("shared limits configuration missing: %s", strings.Join(missing, ", "))
+	}
+	if config.dailyReplyLimit <= 0 {
+		return sharedConfig{}, errors.New("PUBLIC_DAILY_REPLY_LIMIT must be positive in shared mode")
+	}
+	if config.dailyIPReplyLimit <= 0 {
+		return sharedConfig{}, errors.New("PUBLIC_DAILY_IP_REPLY_LIMIT must be positive in shared mode")
 	}
 	config.redis = upstash.New(url, token, nil)
 	config.rateLimitSecret = secret
