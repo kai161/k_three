@@ -35,14 +35,14 @@ func NewRouter(store plan.Store, generator plan.Generator, web fs.FS, secure boo
 
 func NewRouterWithConfig(store plan.Store, generator plan.Generator, web fs.FS, secure bool, config Config) http.Handler {
 	router := &Router{
-		service:       plan.NewServiceWithOptions(store, generator, plan.Options{PublicBeta: config.PublicBeta}),
-		session:       NewSessionManager(store, secure),
-		limiter:       newReplyLimiter(10, time.Minute),
-		sharedLimiter: config.SharedLimiter,
-		api:           http.NewServeMux(),
-		web:           http.FileServer(http.FS(web)),
+		service: plan.NewServiceWithOptions(store, generator, plan.Options{PublicBeta: config.PublicBeta}),
+		session: NewSessionManager(store, secure),
+		limiter: newReplyLimiter(10, time.Minute),
+		api:     http.NewServeMux(),
+		web:     http.FileServer(http.FS(web)),
 	}
 	if config.PublicBeta {
+		router.sharedLimiter = config.SharedLimiter
 		if config.DailyReplyLimit <= 0 {
 			config.DailyReplyLimit = 3
 		}

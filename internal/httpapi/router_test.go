@@ -217,6 +217,46 @@ func TestReplyRateLimit(t *testing.T) {
 
 var _ fs.FS = fstest.MapFS{}
 
+func TestPaidModeDoesNotUseSharedDailyReplyLimiter(t *testing.T) {
+	generator := &apiGenerator{}
+	limiter := &fakeSharedReplyLimiter{limit: 3}
+	client := &apiClient{t: t, handler: NewRouterWithConfig(newMemoryStore(), generator, fstest.MapFS{}, false, Config{
+		PublicBeta:      false,
+		DailyReplyLimit: 1,
+		SharedLimiter:   limiter,
+	})}
+	status := client.request(http.MethodPost, "/api/activate", `{"code":"VALID-CODE"}`, http.StatusOK)
+	if status["activated"] != true {
+		t.Fatalf("activation failed: %+v", status)
+	}
+	for i := 0; i < 4; i++ {
+		client.request(http.MethodPost, "/api/replies", fmt.Sprintf(`{"text":"第%d次回应"}`, i+1), http.StatusOK)
+	}
+	if len(limiter.devices) != 0 {
+		t.Fatalf("shared limiter calls = %d, want 0", len(limiter.devices))
+	}
+	if len(generator.texts) != 4 {
+		t.Fatalf("generator calls = %d, want 4", len(generator.texts))
+	}
+}
+
+func TestPaidModeIgnoresSharedReplyLimiterFailure(t *testing.T) {
+	generator := &apiGenerator{}
+	limiter := &fakeSharedReplyLimiter{err: errLimiterUnavailable}
+	client := &apiClient{t: t, handler: NewRouterWithConfig(newMemoryStore(), generator, fstest.MapFS{}, false, Config{
+		PublicBeta:    false,
+		SharedLimiter: limiter,
+	})}
+	client.request(http.MethodPost, "/api/activate", `{"code":"VALID-CODE"}`, http.StatusOK)
+	client.request(http.MethodPost, "/api/replies", `{"text":"已激活用户"}`, http.StatusOK)
+	if len(limiter.devices) != 0 {
+		t.Fatalf("shared limiter calls = %d, want 0", len(limiter.devices))
+	}
+	if len(generator.texts) != 1 {
+		t.Fatalf("generator calls = %d, want 1", len(generator.texts))
+	}
+}
+
 func TestPublicBetaCompletesSevenDaysWithoutActivation(t *testing.T) {
 	client := &apiClient{t: t, handler: NewRouterWithConfig(newMemoryStore(), &apiGenerator{}, fstest.MapFS{}, false, Config{PublicBeta: true, DailyReplyLimit: 20})}
 	status := client.request(http.MethodPost, "/api/session", "", http.StatusOK)
