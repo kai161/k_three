@@ -153,8 +153,16 @@ func readSharedConfig() (sharedConfig, error) {
 	}
 	config.dailyIPReplyLimit = ipLimit
 
-	url := os.Getenv("UPSTASH_REDIS_REST_URL")
-	token := os.Getenv("UPSTASH_REDIS_REST_TOKEN")
+	urlName := "UPSTASH_REDIS_REST_URL"
+	tokenName := "UPSTASH_REDIS_REST_TOKEN"
+	url := os.Getenv(urlName)
+	token := os.Getenv(tokenName)
+	if url == "" && token == "" && (os.Getenv("KV_REST_API_URL") != "" || os.Getenv("KV_REST_API_TOKEN") != "") {
+		urlName = "KV_REST_API_URL"
+		tokenName = "KV_REST_API_TOKEN"
+		url = os.Getenv(urlName)
+		token = os.Getenv(tokenName)
+	}
 	secret := os.Getenv("RATE_LIMIT_SECRET")
 	requiredValue := strings.TrimSpace(os.Getenv("REQUIRE_SHARED_LIMITS"))
 	required := false
@@ -170,10 +178,10 @@ func readSharedConfig() (sharedConfig, error) {
 
 	var missing []string
 	if url == "" {
-		missing = append(missing, "UPSTASH_REDIS_REST_URL")
+		missing = append(missing, urlName)
 	}
 	if token == "" {
-		missing = append(missing, "UPSTASH_REDIS_REST_TOKEN")
+		missing = append(missing, tokenName)
 	}
 	if secret == "" {
 		missing = append(missing, "RATE_LIMIT_SECRET")

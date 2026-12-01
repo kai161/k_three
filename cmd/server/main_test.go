@@ -155,6 +155,90 @@ func TestReadSharedConfigComplete(t *testing.T) {
 	}
 }
 
+func TestReadSharedConfigVercelKVOnly(t *testing.T) {
+	clearSharedConfigEnv(t)
+	t.Setenv("REQUIRE_SHARED_LIMITS", "true")
+	t.Setenv("KV_REST_API_URL", "https://kv.example.com")
+	t.Setenv("KV_REST_API_TOKEN", "kv-token")
+	t.Setenv("RATE_LIMIT_SECRET", "hmac-secret")
+
+	config, err := readSharedConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.redis == nil {
+		t.Fatal("Vercel KV configuration should enable shared mode")
+	}
+}
+
+func TestReadSharedConfigPrefersUpstashConfiguration(t *testing.T) {
+	upstashServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if got := request.Header.Get("Authorization"); got != "Bearer upstash-token" {
+			t.Errorf("Authorization = %q, want UPSTASH token", got)
+		}
+		_, _ = w.Write([]byte(`{"result":"PONG"}`))
+	}))
+	defer upstashServer.Close()
+	kvServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("KV endpoint must not be used when UPSTASH configuration exists")
+		_, _ = w.Write([]byte(`{"result":"PONG"}`))
+	}))
+	defer kvServer.Close()
+	clearSharedConfigEnv(t)
+	t.Setenv("UPSTASH_REDIS_REST_URL", upstashServer.URL)
+	t.Setenv("UPSTASH_REDIS_REST_TOKEN", "upstash-token")
+	t.Setenv("KV_REST_API_URL", kvServer.URL)
+	t.Setenv("KV_REST_API_TOKEN", "kv-token")
+	t.Setenv("RATE_LIMIT_SECRET", "hmac-secret")
+
+	config, err := readSharedConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pingSharedConfig(context.Background(), config); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadSharedConfigRejectsMixedIncompleteConfiguration(t *testing.T) {
+	tests := []struct {
+		name         string
+		upstashURL   string
+		upstashToken string
+		kvURL        string
+		kvToken      string
+		missing      string
+	}{
+		{
+			name:       "UPSTASH group takes priority over complete KV fallback",
+			upstashURL: "https://upstash.example.com",
+			kvURL:      "https://kv.example.com",
+			kvToken:    "kv-token",
+			missing:    "UPSTASH_REDIS_REST_TOKEN",
+		},
+		{
+			name:    "partial KV group",
+			kvURL:   "https://kv.example.com",
+			missing: "KV_REST_API_TOKEN",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clearSharedConfigEnv(t)
+			t.Setenv("UPSTASH_REDIS_REST_URL", test.upstashURL)
+			t.Setenv("UPSTASH_REDIS_REST_TOKEN", test.upstashToken)
+			t.Setenv("KV_REST_API_URL", test.kvURL)
+			t.Setenv("KV_REST_API_TOKEN", test.kvToken)
+			t.Setenv("RATE_LIMIT_SECRET", "hmac-secret")
+
+			_, err := readSharedConfig()
+			if err == nil || !strings.Contains(err.Error(), test.missing) {
+				t.Fatalf("error = %v, want missing %s", err, test.missing)
+			}
+		})
+	}
+}
+
 func TestReadSharedConfigRejectsInvalidIPLimit(t *testing.T) {
 	clearSharedConfigEnv(t)
 	t.Setenv("PUBLIC_DAILY_IP_REPLY_LIMIT", "invalid")
@@ -298,6 +382,8 @@ func clearSharedConfigEnv(t *testing.T) {
 		"REQUIRE_SHARED_LIMITS",
 		"UPSTASH_REDIS_REST_URL",
 		"UPSTASH_REDIS_REST_TOKEN",
+		"KV_REST_API_URL",
+		"KV_REST_API_TOKEN",
 		"RATE_LIMIT_SECRET",
 		"PUBLIC_DAILY_REPLY_LIMIT",
 		"PUBLIC_DAILY_IP_REPLY_LIMIT",

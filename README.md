@@ -24,8 +24,10 @@ PUBLIC_BETA=true PUBLIC_DAILY_REPLY_LIMIT=20 make run
 | `PUBLIC_BETA` | `true` | 开启后七天免费；设为 `false` 恢复旧付费权益逻辑 |
 | `PUBLIC_DAILY_REPLY_LIMIT` | `3` | 单设备每 24 小时回应次数；共享模式下跨实例生效 |
 | `PUBLIC_DAILY_IP_REPLY_LIMIT` | `20` | 共享模式下单 IP 每 24 小时回应次数 |
-| `UPSTASH_REDIS_REST_URL` | 空 | Upstash Redis REST 地址；完整配置后启用共享限流与共享模型预算 |
-| `UPSTASH_REDIS_REST_TOKEN` | 空 | Upstash Redis REST 令牌，不得暴露给前端 |
+| `UPSTASH_REDIS_REST_URL` | 空 | Upstash Redis REST 地址；与下一项成组配置，优先于 Vercel `KV_*` 组 |
+| `UPSTASH_REDIS_REST_TOKEN` | 空 | Upstash Redis REST 写令牌，不得暴露给前端 |
+| `KV_REST_API_URL` | 空 | Vercel Upstash 集成自动注入的 REST 地址；未配置 `UPSTASH_*` 组时可直接使用 |
+| `KV_REST_API_TOKEN` | 空 | Vercel Upstash 集成自动注入的 REST 写令牌，与上一项成组配置 |
 | `RATE_LIMIT_SECRET` | 空 | IP 限流键的 HMAC 密钥，不得暴露给前端 |
 | `REQUIRE_SHARED_LIMITS` | `false` | 生产必须设为 `true`；强制模式或部分配置下，Redis URL、令牌和 HMAC 密钥缺一不可 |
 | `AI_DAILY_LIMIT` | `100` | 共享模式为全站每日模型调用硬预算；本地模式为单进程预算，耗尽后使用人工文案 |
@@ -38,13 +40,13 @@ PUBLIC_BETA=true PUBLIC_DAILY_REPLY_LIMIT=20 make run
 ## 线上发布检查
 
 1. 执行 `go build -o unwind ./cmd/server`，仅需部署二进制；静态资源已嵌入其中，服务启动时自动执行幂等迁移。
-2. 在 Vercel Marketplace 创建 Upstash Redis 数据库并关联项目，确认 Production 环境已配置 `UPSTASH_REDIS_REST_URL` 和 `UPSTASH_REDIS_REST_TOKEN`。另生成独立的 `RATE_LIMIT_SECRET`，不要复用模型密钥或 Redis 令牌。
+2. 在 Vercel Marketplace 创建 Upstash Redis 数据库并关联项目。集成自动注入的 `KV_REST_API_URL` 和 `KV_REST_API_TOKEN` 可直接用于 Production，无需重命名为 `UPSTASH_*`；如同时配置两组，`UPSTASH_REDIS_REST_URL` 和 `UPSTASH_REDIS_REST_TOKEN` 优先。另生成独立的 `RATE_LIMIT_SECRET`，不要复用模型密钥或 Redis 令牌。`KV_REST_API_READ_ONLY_TOKEN` 是只读令牌，不能执行共享脚本所需的 `INCR`/`DECR` 写操作；`REDIS_URL` 和 `KV_URL` 不是 REST 地址且协议不同，本客户端不会读取这三个变量。
 3. 生产必须配置 `REQUIRE_SHARED_LIMITS=true`，同时配置 `DATABASE_URL`、`PUBLIC_BETA=true`、`COOKIE_SECURE=true` 和模型密钥。即使不启用 AI，强制模式仍要求完整的 Redis 与 HMAC 密钥配置，避免 API 限流退回单进程内存。
 4. 初始建议 `PUBLIC_DAILY_REPLY_LIMIT=3`、`PUBLIC_DAILY_IP_REPLY_LIMIT=20`、`AI_DAILY_LIMIT=20`，再根据真实流量和模型成本调整。
 5. 使用 HTTPS 和同源反向代理，将 `/healthz` 作为健康检查；不要把 Redis URL 凭据、令牌、HMAC 密钥、模型密钥或数据库连接串暴露给前端或写入日志。
 6. 可在 Vercel 项目安全防护中按需开启 Attack Challenge Mode，并持续观察异常流量、限流响应和模型费用。匿名设备与 IP 限流不是强身份验证，仍须保留全站模型硬预算。
 
-共享模式下，`AI_DAILY_LIMIT` 按 Asia/Shanghai 自然日计算，是所有实例共同消耗的全站硬预算，重启不会重置。本地模式只在 `REQUIRE_SHARED_LIMITS=false` 且 Redis URL、令牌和 HMAC 密钥全部未配置时启用；模型预算和设备限额均为单进程内存计数，重启会重置，多实例各自计数。部分配置会直接导致启动错误，不会静默退回无共享保护模式。
+共享模式下，`AI_DAILY_LIMIT` 按 Asia/Shanghai 自然日计算，是所有实例共同消耗的全站硬预算，重启不会重置。本地模式只在 `REQUIRE_SHARED_LIMITS=false` 且两组 Redis REST URL、令牌和 HMAC 密钥全部未配置时启用；模型预算和设备限额均为单进程内存计数，重启会重置，多实例各自计数。部分配置或跨组混配缺项会直接导致启动错误，不会静默退回无共享保护模式。
 
 服务启动时会对已配置的 Upstash 执行 Ping，失败即终止启动。运行中 Redis 异常时，共享模型预算失败关闭，模型调用被阻断并回退到人工文案；共享回应限流返回服务不可用，不会退回内存限流。
 
